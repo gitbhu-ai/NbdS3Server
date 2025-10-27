@@ -5,12 +5,22 @@ A Network Block Device (NBD) server implementation in Go that persists block dev
 ## Overview
 
 This NBD server implements the NBD protocol and provides:
-- **NBD Handshake**: Client negotiation and export discovery
+- **NBD Handshake**: Client negotiation and export discovery  
 - **Read Operations**: Read data from the block device
 - **Write Operations**: Write data to the block device
 - **Flush Operations**: Persist dirty data to S3 storage
+- **Arbitrary Export Names**: Support for unlimited independent virtual disks
+- **Concurrent Operations**: Thread-safe handling of multiple clients and requests
 
 The server uses a chunked storage approach (4MB chunks) with in-memory caching for performance, and lazily loads/stores chunks to S3 as needed.
+
+## Key Features
+
+✅ **Arbitrary Export Names** - Create unlimited virtual disks with any name  
+✅ **S3 Persistence** - All data stored durably in S3-compatible storage  
+✅ **Lazy Loading** - Chunks loaded from S3 only when accessed  
+✅ **Thread-Safe** - Concurrent read/write operations supported  
+✅ **Flush Semantics** - Proper sync guarantees for data durability
 
 ## Architecture
 
@@ -43,13 +53,13 @@ Set these environment variables:
 | `S3_ENDPOINT` | S3 endpoint URL (for S3-compatible services) | `""` | No |
 | `S3_REGION` | AWS region | `us-east-1` | No |
 | `S3_BUCKET` | S3 bucket name | `nbd-storage` | Yes |
-| `S3_KEY` | Base key for block device chunks | `block-device` | No |
 | `AWS_ACCESS_KEY_ID` | AWS access key | `""` | Conditional* |
 | `AWS_SECRET_ACCESS_KEY` | AWS secret key | `""` | Conditional* |
 | `DEVICE_SIZE` | Virtual device size in bytes | `1073741824` (1GB) | No |
-| `EXPORT_NAME` | NBD export name | `default` | No |
 
 *Required unless using IAM roles or other AWS credential providers
+
+**Note**: Export names are dynamically created when clients connect with any name. The `EXPORT_NAME` and `S3_KEY` variables are no longer used - each export name becomes its own S3 key prefix automatically.
 
 ## Usage
 
@@ -82,15 +92,43 @@ On Linux, use the `nbd-client` tool:
 # Install nbd-client (if not already installed)
 sudo apt-get install nbd-client
 
-# Connect to the NBD server
-sudo nbd-client -N default localhost 10809 /dev/nbd0
+# Connect to the NBD server with ANY export name
+# Each export name creates an independent virtual disk
+sudo nbd-client -N my-disk localhost 10809 /dev/nbd0
 
 # Now you can use /dev/nbd0 as a block device
 sudo mkfs.ext4 /dev/nbd0
 sudo mount /dev/nbd0 /mnt/nbd
 
-# Disconnect when done
+# Test: write some files
+echo "Hello from NBD!" > /mnt/nbd/test.txt
+
+# Unmount and disconnect
+sudo umount /mnt/nbd
 sudo nbd-client -d /dev/nbd0
+
+# Reconnect to the SAME export to verify persistence
+sudo nbd-client -N my-disk localhost 10809 /dev/nbd0
+sudo mount /dev/nbd0 /mnt/nbd
+cat /mnt/nbd/test.txt  # Should show "Hello from NBD!"
+```
+
+### Multiple Independent Exports
+
+Each export name is completely independent - they're like separate virtual disks:
+
+```bash
+# Terminal 1: Create and mount "disk1"
+sudo nbd-client -N disk1 localhost 10809 /dev/nbd0
+sudo mkfs.ext4 /dev/nbd0
+sudo mount /dev/nbd0 /mnt/disk1
+
+# Terminal 2: Create and mount "disk2"  
+sudo nbd-client -N disk2 localhost 10809 /dev/nbd1
+sudo mkfs.ext4 /dev/nbd1
+sudo mount /dev/nbd1 /mnt/disk2
+
+# disk1 and disk2 are completely independent!
 ```
 
 ## How It Works
@@ -98,8 +136,9 @@ sudo nbd-client -d /dev/nbd0
 ### Storage Model
 
 The block device is divided into 4MB chunks. Each chunk is stored as a separate object in S3:
-- Object key pattern: `{S3_KEY}.chunk.{chunk_index}`
-- Example: `block-device.chunk.0`, `block-device.chunk.1`, etc.
+- Object key pattern: `{export_name}.chunk.{chunk_index}`
+- Example for export "my-disk": `my-disk.chunk.0`, `my-disk.chunk.1`, etc.
+- Each export name has its own independent set of chunks in S3
 
 ### Performance Optimizations
 
@@ -126,6 +165,10 @@ The block device is divided into 4MB chunks. Each chunk is stored as a separate 
 │   └── s3backend.go       # S3 backend implementation
 ├── config/
 │   └── config.go          # Configuration management
+├── nbdprotocol/
+│   └── handshake.go       # Custom NBD protocol implementation
+├── server/
+│   └── exportmanager.go   # Dynamic export management
 ├── main.go                # Server entry point
 ├── go.mod                 # Go module definition
 └── README.md              # This file
@@ -133,8 +176,9 @@ The block device is divided into 4MB chunks. Each chunk is stored as a separate 
 
 ### Dependencies
 
-- `github.com/pojntfx/go-nbd`: Pure Go NBD protocol implementation
 - `github.com/aws/aws-sdk-go-v2`: AWS SDK for S3 operations
+
+**Note**: This implementation uses a custom NBD protocol handler (not go-nbd) to support truly arbitrary export names.
 
 ## Testing
 

@@ -26,21 +26,27 @@ Demonstrates understanding of:
 
 ## Project Structure
 ```
-├── backend/       - S3 backend implementation
-├── config/        - Configuration management
-├── main.go        - Server entry point
-├── go.mod         - Dependencies
-└── README.md      - Documentation
+├── backend/         - S3 backend implementation with chunking
+├── config/          - Configuration management
+├── nbdprotocol/     - Custom NBD protocol handler (supports arbitrary exports)
+├── server/          - Export manager for dynamic export creation
+├── main.go          - Server entry point
+├── go.mod           - Dependencies
+└── README.md        - Documentation
 ```
 
 ## Recent Changes
 - 2025-10-27: Initial implementation of NBD server with S3 backend
+- 2025-10-27: Implemented custom NBD protocol handler for arbitrary export names
+- 2025-10-27: Each export name dynamically creates independent S3-backed storage
 
 ## Configuration
-See .env.example for required environment variables. Key settings:
+Required environment variables:
 - S3_BUCKET: Bucket name for storage
-- DEVICE_SIZE: Virtual device size in bytes
+- DEVICE_SIZE: Virtual device size in bytes (applies to all exports)
 - NBD_PORT: Server listening port (default 10809)
+
+**Note**: Export names are no longer configured - clients can request ANY export name and it will be created dynamically. Each export name becomes its own S3 key prefix (e.g., "disk1.chunk.0", "disk2.chunk.0").
 
 ## Notes
 This is a demonstration/assessment project showing implementation of a production-like NBD server that could be used in a containerized environment system.

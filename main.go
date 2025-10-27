@@ -13,10 +13,10 @@ import (
         "github.com/aws/aws-sdk-go-v2/config"
         "github.com/aws/aws-sdk-go-v2/credentials"
         "github.com/aws/aws-sdk-go-v2/service/s3"
-        "github.com/pojntfx/go-nbd/pkg/server"
 
         appConfig "nbd-server/config"
-        "nbd-server/backend"
+        "nbd-server/nbdprotocol"
+        nbdServer "nbd-server/server"
 )
 
 func main() {
@@ -42,6 +42,8 @@ func main() {
 
         ensureBucket(s3Client, cfg.S3Bucket)
 
+        exportManager := nbdServer.NewExportManager(s3Client, cfg.S3Bucket, cfg.DeviceSize)
+
         listener, err := net.Listen("tcp", ":"+cfg.Port)
         if err != nil {
                 log.Fatalf("Failed to create listener: %v", err)
@@ -49,7 +51,8 @@ func main() {
         defer listener.Close()
 
         log.Printf("NBD server listening on port %s", cfg.Port)
-        log.Printf("Clients can connect using: nbd-client -N %s <host> %s /dev/nbd0", cfg.ExportName, cfg.Port)
+        log.Printf("Server supports arbitrary export names - clients can connect with any export")
+        log.Printf("Example: nbd-client -N <any-export-name> <host> %s /dev/nbd0", cfg.Port)
 
         sigChan := make(chan os.Signal, 1)
         signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
@@ -70,7 +73,7 @@ func main() {
 
                 log.Printf("New client connected from %s", conn.RemoteAddr())
 
-                go handleClient(conn, s3Client, cfg)
+                go handleClient(conn, exportManager, cfg)
         }
 }
 
@@ -137,31 +140,20 @@ func ensureBucket(client *s3.Client, bucket string) {
         }
 }
 
-func handleClient(conn net.Conn, s3Client *s3.Client, cfg *appConfig.Config) {
-        defer conn.Close()
-
-        s3Backend := backend.NewS3Backend(s3Client, cfg.S3Bucket, cfg.S3Key, cfg.DeviceSize)
-
-        exports := []*server.Export{
-                {
-                        Name:        cfg.ExportName,
-                        Description: fmt.Sprintf("NBD device backed by S3 (%s/%s)", cfg.S3Bucket, cfg.S3Key),
-                        Backend:     s3Backend,
-                },
-        }
-
-        options := &server.Options{
-                ReadOnly:           false,
-                MinimumBlockSize:   1,
-                PreferredBlockSize: 4096,
-                MaximumBlockSize:   32 * 1024 * 1024,
-        }
-
+func handleClient(conn net.Conn, exportManager *nbdServer.ExportManager, cfg *appConfig.Config) {
         log.Printf("Starting NBD protocol handshake with %s", conn.RemoteAddr())
 
-        if err := server.Handle(conn, exports, options); err != nil {
+        lookup := func(exportName string) (nbdprotocol.Backend, error) {
+                log.Printf("Client requesting export: '%s'", exportName)
+                backend := exportManager.GetOrCreateExport(exportName)
+                return backend, nil
+        }
+
+        server := nbdprotocol.NewServer(lookup)
+        
+        if err := server.Handle(conn); err != nil {
                 log.Printf("Error handling client %s: %v", conn.RemoteAddr(), err)
         } else {
-                log.Printf("Client %s disconnected", conn.RemoteAddr())
+                log.Printf("Client %s disconnected cleanly", conn.RemoteAddr())
         }
 }
