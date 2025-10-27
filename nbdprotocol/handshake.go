@@ -253,14 +253,21 @@ func (s *Server) sendErrorReply(conn net.Conn, option, errorCode uint32) {
 }
 
 func (s *Server) transmissionPhase(conn net.Conn, backend Backend) error {
-        log.Printf("Entering transmission phase")
+        log.Printf("Entering transmission phase, waiting for client commands...")
         
         // Transmission phase - handle requests
         for {
                 var requestMagic uint32
+                log.Printf("Waiting to read request magic from client...")
                 if err := binary.Read(conn, binary.BigEndian, &requestMagic); err != nil {
+                        if err == io.EOF {
+                                log.Printf("Client closed connection (EOF) before sending commands")
+                        } else {
+                                log.Printf("Error reading request magic: %v", err)
+                        }
                         return err
                 }
+                log.Printf("Received request magic: 0x%x", requestMagic)
                 
                 if requestMagic != NBD_REQUEST_MAGIC {
                         return fmt.Errorf("invalid request magic: %x", requestMagic)
