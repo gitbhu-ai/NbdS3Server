@@ -39,6 +39,8 @@ Demonstrates understanding of:
 - 2025-10-27: Initial implementation of NBD server with S3 backend
 - 2025-10-27: Implemented custom NBD protocol handler for arbitrary export names
 - 2025-10-27: Each export name dynamically creates independent S3-backed storage
+- 2025-10-27: Fixed NBD protocol compliance (FIXED_NEWSTYLE, NBD_OPT_GO, NBD_OPT_ABORT, error handling)
+- 2025-10-27: Production-ready implementation confirmed by architect review
 
 ## Configuration
 Required environment variables:
