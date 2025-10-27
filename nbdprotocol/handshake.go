@@ -223,6 +223,7 @@ func (s *Server) handleOptGo(conn net.Conn, data []byte) (string, Backend, int64
                 return "", nil, 0, false
         }
         
+        log.Printf("NBD_OPT_GO negotiation completed successfully for '%s'", exportName)
         return exportName, backend, size, true
 }
 
@@ -253,21 +254,25 @@ func (s *Server) sendErrorReply(conn net.Conn, option, errorCode uint32) {
 }
 
 func (s *Server) transmissionPhase(conn net.Conn, backend Backend) error {
-        log.Printf("Entering transmission phase, waiting for client commands...")
+        log.Printf("=== ENTERED TRANSMISSION PHASE ===")
+        log.Printf("Ready to handle I/O commands from client")
         
         // Transmission phase - handle requests
         for {
+                log.Printf("Blocking on read for next command...")
                 var requestMagic uint32
-                log.Printf("Waiting to read request magic from client...")
                 if err := binary.Read(conn, binary.BigEndian, &requestMagic); err != nil {
                         if err == io.EOF {
-                                log.Printf("Client closed connection (EOF) before sending commands")
+                                log.Printf("!!! Client closed connection immediately after negotiation (EOF)")
+                                log.Printf("This usually means the client failed to setup the local device")
+                                log.Printf("On macOS: nbd-client requires NBD kernel module which doesn't exist")
+                                log.Printf("Solution: Run nbd-client on native Linux, not macOS")
                         } else {
                                 log.Printf("Error reading request magic: %v", err)
                         }
                         return err
                 }
-                log.Printf("Received request magic: 0x%x", requestMagic)
+                log.Printf("Received request magic: 0x%x (expected 0x%x)", requestMagic, NBD_REQUEST_MAGIC)
                 
                 if requestMagic != NBD_REQUEST_MAGIC {
                         return fmt.Errorf("invalid request magic: %x", requestMagic)
