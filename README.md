@@ -182,21 +182,226 @@ The block device is divided into 4MB chunks. Each chunk is stored as a separate 
 
 ## Testing
 
-For development/testing, you can use MinIO (S3-compatible storage):
+**Important**: The `nbd-client` tool requires the Linux NBD kernel module and will **not work on macOS or Windows**. You must test on a native Linux system.
+
+### Complete Testing Setup (macOS/Windows Users)
+
+#### Step 1: Start MinIO (S3-compatible storage)
 
 ```bash
-# Run MinIO
-docker run -p 9000:9000 -p 9001:9001 \
+# Run MinIO in Docker
+docker run -d -p 9000:9000 -p 9001:9001 \
+  --name minio \
   -e MINIO_ROOT_USER=minioadmin \
   -e MINIO_ROOT_PASSWORD=minioadmin \
   minio/minio server /data --console-address ":9001"
 
-# Configure NBD server to use MinIO
+# MinIO Console: http://localhost:9001 (login: minioadmin/minioadmin)
+```
+
+#### Step 2: Configure and Start NBD Server
+
+```bash
+# Set environment variables
 export S3_ENDPOINT=http://localhost:9000
-export S3_BUCKET=nbd-test
+export S3_BUCKET=nbd-storage
 export AWS_ACCESS_KEY_ID=minioadmin
 export AWS_SECRET_ACCESS_KEY=minioadmin
 export S3_REGION=us-east-1
+export DEVICE_SIZE=1073741824  # 1GB
+
+# Build and run the server
+go build -o nbd-server
+./nbd-server
+```
+
+You should see:
+```
+NBD server listening on port 10809
+Server supports arbitrary export names - clients can connect with any export
+```
+
+#### Step 3: Create Linux VM with Multipass
+
+Since nbd-client requires Linux, use Multipass to create a lightweight Ubuntu VM:
+
+```bash
+# Install Multipass (if not already installed)
+# macOS: brew install multipass
+# Windows: Download from https://multipass.run
+
+# Launch Ubuntu VM
+multipass launch --name nbd-test --cpus 2 --memory 2G --disk 10G
+
+# Get the VM's IP (save this, you'll need it)
+multipass info nbd-test
+
+# Shell into the VM
+multipass shell nbd-test
+```
+
+#### Step 4: Inside the Linux VM - Install NBD Client
+
+```bash
+# Update package list
+sudo apt update
+
+# Install nbd-client
+sudo apt install -y nbd-client
+
+# Load the NBD kernel module
+sudo modprobe nbd
+
+# Verify module loaded
+lsmod | grep nbd
+```
+
+#### Step 5: Connect to NBD Server
+
+**Important**: Get your host machine's IP address that the VM can reach:
+- **macOS**: The VM can use the gateway IP shown in `multipass info nbd-test`
+- Usually something like `192.168.64.1` or run `multipass exec nbd-test -- ip route | grep default`
+
+```bash
+# Inside the VM - connect to NBD server
+# Replace <HOST_IP> with your Mac's IP (e.g., 192.168.64.1)
+sudo nbd-client -N my-test-disk <HOST_IP> 10809 /dev/nbd0
+
+# You should see:
+# Negotiation: ..size = 1024MB
+# Connected /dev/nbd0
+```
+
+#### Step 6: Use the NBD Device
+
+```bash
+# Create a filesystem
+sudo mkfs.ext4 /dev/nbd0
+
+# Create mount point and mount
+sudo mkdir -p /mnt/nbd
+sudo mount /dev/nbd0 /mnt/nbd
+
+# Write some test data
+sudo bash -c 'echo "Hello from NBD!" > /mnt/nbd/test.txt'
+sudo bash -c 'echo "This data is stored in S3!" > /mnt/nbd/s3data.txt'
+
+# Read it back
+sudo cat /mnt/nbd/test.txt
+# Output: Hello from NBD!
+
+# Create some files to test persistence
+sudo bash -c 'for i in {1..10}; do echo "File $i" > /mnt/nbd/file$i.txt; done'
+sudo ls -la /mnt/nbd/
+```
+
+#### Step 7: Test Persistence
+
+```bash
+# Unmount and disconnect
+sudo umount /mnt/nbd
+sudo nbd-client -d /dev/nbd0
+
+# Reconnect to the SAME export name
+sudo nbd-client -N my-test-disk <HOST_IP> 10809 /dev/nbd0
+
+# Remount
+sudo mount /dev/nbd0 /mnt/nbd
+
+# Verify data persisted
+sudo cat /mnt/nbd/test.txt
+# Output: Hello from NBD!
+
+sudo ls -la /mnt/nbd/
+# All 10 files should still be there!
+```
+
+#### Step 8: Test Multiple Independent Exports
+
+```bash
+# Connect a second export with a different name
+sudo nbd-client -N database-disk <HOST_IP> 10809 /dev/nbd1
+sudo mkfs.ext4 /dev/nbd1
+sudo mkdir -p /mnt/nbd1
+sudo mount /dev/nbd1 /mnt/nbd1
+
+# Write to second export
+sudo bash -c 'echo "Database export" > /mnt/nbd1/db.txt'
+
+# Verify they're independent
+sudo cat /mnt/nbd/test.txt   # "Hello from NBD!"
+sudo cat /mnt/nbd1/db.txt    # "Database export"
+
+# Each export is completely isolated!
+```
+
+#### Step 9: Verify S3 Storage
+
+Check MinIO to see the chunks stored in S3:
+
+```bash
+# Open MinIO Console in your browser
+open http://localhost:9001
+
+# Login: minioadmin / minioadmin
+# Navigate to the "nbd-storage" bucket
+# You should see objects like:
+# - my-test-disk.chunk.0
+# - my-test-disk.chunk.1
+# - database-disk.chunk.0
+```
+
+### Cleanup
+
+```bash
+# Inside VM - unmount and disconnect
+sudo umount /mnt/nbd /mnt/nbd1
+sudo nbd-client -d /dev/nbd0
+sudo nbd-client -d /dev/nbd1
+
+# Exit VM
+exit
+
+# On host - stop VM
+multipass stop nbd-test
+
+# Optionally delete VM
+multipass delete nbd-test
+multipass purge
+
+# Stop MinIO
+docker stop minio
+docker rm minio
+```
+
+### Quick Reference: Getting Host IP for VM
+
+```bash
+# Method 1: Check VM's default gateway (this is your host)
+multipass exec nbd-test -- ip route | grep default | awk '{print $3}'
+
+# Method 2: Check multipass network
+multipass info nbd-test | grep IPv4
+
+# The gateway shown is typically your host's IP
+```
+
+### Testing on Native Linux
+
+If you're already on Linux:
+
+```bash
+# Install nbd-client
+sudo apt install nbd-client  # Debian/Ubuntu
+sudo yum install nbd          # RHEL/CentOS
+
+# Load kernel module
+sudo modprobe nbd
+
+# Connect (assuming server on localhost)
+sudo nbd-client -N my-disk localhost 10809 /dev/nbd0
+
+# Use as shown above
 ```
 
 ## Limitations & Future Improvements
